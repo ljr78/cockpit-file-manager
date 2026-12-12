@@ -8,7 +8,7 @@
   "use strict";
 
   var SUPER = "try";
-  var APP_VERSION = "1.5.2";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
+  var APP_VERSION = "1.5.3";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
   var TEXT_LIMIT = 4 * 1024 * 1024;          // 文本编辑器上限
   var UPLOAD_LIMIT = 200 * 1024 * 1024;      // 单文件上传上限
   var DL_CHUNK = 4 * 1024 * 1024;            // 下载分块（4MB，必须是 1MB 的整数倍）
@@ -1827,7 +1827,7 @@
       var g = h("div", "loc-group");
       g.append(h("div", "loc-group-label", label));
       items.forEach(function (it) {
-        var row = h("div", "loc-item" + (it.value === state.root ? " current" : ""), it.label);
+        var row = h("div", "loc-item" + (it.value === state.cwd ? " current" : ""), it.label);
         row.setAttribute("role", "option");
         row.title = it.value;
         row.addEventListener("click", function () {
@@ -1882,16 +1882,11 @@
     }).catch(function () { return []; });
   }
 
+  /* 切到常用位置 / 挂载点：目录树固定在 /，只换浏览位置并让树跟随过去 */
   function switchRoot(root) {
-    state.root = root;
-    state.cwd = root;
-    state.filter = "";
-    $("#filter").value = "";
-    state.sel = [];
-    state.anchor = null;
-    state.denied = false;
-    /* buildTree 内部已经按新根展开并定位到 state.cwd，这里只需要加载列表 */
-    return buildTree(root).then(function () { return load(); });
+    var p = root || "/";
+    state.root = "/";
+    return navigate(p);
   }
 
   /* ------------------------------------------------------------------ */
@@ -2145,18 +2140,20 @@
     initDensity();
     bindEvents();
 
-    /* 起点是登录用户的主目录；缓存命中时同步启动，不再多一个来回 */
+    /* 起点是登录用户的主目录；缓存命中时同步启动，不再多一个来回
+     注意：目录树始终以 / 为根，主目录只是默认浏览位置，
+     否则一旦浏览到主目录之外（比如 /etc），树就没法跟随了 */
     var bootHome = cachedHome();
     var pStart = bootHome ? Promise.resolve(bootHome) : detectHome();
 
     pStart.then(function (home) {
       homeDir = home || "/";
-      state.root = homeDir;
+      state.root = "/";
       state.cwd = homeDir;
       buildLocMenu(null);
 
       /* 首屏：目录树与文件列表并行请求，谁先回来先画谁 */
-      var pTree = buildTree(homeDir);
+      var pTree = buildTree("/");
       var pList = navigate(homeDir);
       return Promise.all([pTree, pList]);
     }).catch(function (err) {

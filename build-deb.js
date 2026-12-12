@@ -1,7 +1,7 @@
 /*
  * 构建 Debian 安装包（无外部依赖，纯 Node 生成 ar + tar.gz）
  * 用法：node build-deb.js
- * 产物：cockpit-file-manager_1.5.2_all.deb
+ * 产物：cockpit-file-manager_1.5.3_all.deb
  */
 "use strict";
 
@@ -13,7 +13,7 @@ const crypto = require("crypto");
 const ROOT = __dirname;
 const SRC = path.join(ROOT, "cockpit-file-manager");
 const PKG = "cockpit-file-manager";
-const VERSION = "1.5.2";
+const VERSION = "1.5.3";
 const OUT = path.join(ROOT, `${PKG}_${VERSION}_all.deb`);
 const INSTALL_DIR = "usr/share/cockpit/file-manager";
 const FILES = ["manifest.json", "index.html", "app.js", "app.css"];
