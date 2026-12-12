@@ -8,7 +8,7 @@
   "use strict";
 
   var SUPER = "try";
-  var APP_VERSION = "1.5.4";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
+  var APP_VERSION = "1.5.7";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
   var TEXT_LIMIT = 4 * 1024 * 1024;          // 文本编辑器上限
   var UPLOAD_LIMIT = 200 * 1024 * 1024;      // 单文件上传上限
   var DL_CHUNK = 4 * 1024 * 1024;            // 下载分块（4MB，必须是 1MB 的整数倍）
@@ -23,6 +23,19 @@
   var SCRIPT_LIST = 'if ! test -r "$1" || ! test -x "$1"; then echo "' + DENY_MARK + '"; exit 0; fi; ' +
     'find "$1" -mindepth 1 -maxdepth 1 -printf "$2" 2>/dev/null || true';
   var SCRIPT_SUBDIRS = 'find "$1" -mindepth 1 -maxdepth 1 -type d -printf "%f\\n" 2>/dev/null || true';
+
+  /* 导航脚本：一次调用同时返回「各级祖先目录的子目录」+「当前目录的完整列表」。
+     切换目录原来要发 2~3 个请求（列表一个、树逐层展开各一个，且是串行），
+     合并后整个导航只有一次进程往返。当前目录的子目录直接从列表里筛 type=d，
+     不再单独 find 一遍。 */
+  var SUB_MARK = "@@FM_SUB@@";
+  var LIST_MARK = "@@FM_LIST@@";
+  var SCRIPT_NAV = 'cwd="$1"; fmt="$2"; shift 2; ' +
+    'for d in "$@"; do printf \'' + SUB_MARK + '%s\\n\' "$d"; ' +
+    'find "$d" -mindepth 1 -maxdepth 1 -type d -printf "%f\\n" 2>/dev/null || true; done; ' +
+    'printf \'' + LIST_MARK + '\\n\'; ' +
+    'if ! test -r "$cwd" || ! test -x "$cwd"; then printf \'' + DENY_MARK + '\\n\'; exit 0; fi; ' +
+    'find "$cwd" -mindepth 1 -maxdepth 1 -printf "$fmt" 2>/dev/null || true';
 
   var MOUNT_SKIP = {
     proc: 1, sysfs: 1, devtmpfs: 1, devpts: 1, securityfs: 1, debugfs: 1,
@@ -473,37 +486,95 @@
   /* 目录列表                                                            */
   /* ------------------------------------------------------------------ */
 
-  function listDir(dir) {
-    /* 一次进程调用搞定：不可读时输出 DENY_MARK，否则直接列目录 */
-    return api(["/bin/sh", "-c", SCRIPT_LIST, "sh", dir, LIST_FMT]).then(function (out) {
-      if (out.indexOf(DENY_MARK) === 0) {
-        var err = new Error("没有读取该目录的权限");
-        err.denied = true;
-        throw err;
-      }
+  /* 目录列表与子目录缓存：短时间内重复进入同一目录直接秒开，树展开也不再单独请求 */
+  var dirCache = new Map();   // path -> { rows, at, denied }
+  var subCache = new Map();   // path -> 子目录名数组（未过滤隐藏项）
+  var DIR_TTL = 10000;        // 预取时判定“够新”的时限
+  var DIR_PAINT_TTL = 300000; // 缓存最多撑 5 分钟：先用它秒开，随后自动核对最新内容
+
+  function bustCaches() {
+    dirCache.clear();
+    subCache.clear();
+  }
+
+  function parseRow(dir, line) {
+    var p = line.split("\t");
+    var name = p[0];
+    if (!name || name === "." || name === "..") return null;
+    return {
+      name: name,
+      type: p[1] || "?",
+      size: parseInt(p[2], 10) || 0,
+      owner: p[3] || "",
+      group: p[4] || "",
+      mtime: parseFloat(p[5]) || 0,
+      perm: p[6] || "",
+      octal: p[7] || "",
+      link: p[8] || "",
+      path: joinPath(dir, name)
+    };
+  }
+
+  function finishRows(rows) {
+    classifyBinary(rows);
+    refineBinary(rows);
+    return rows;
+  }
+
+  /* 当前目录的所有上级目录（不含自身，含 "/"） */
+  function ancestorPaths(p) {
+    var segs = String(p || "/").split("/").filter(Boolean);
+    if (!segs.length) return [];
+    var out = ["/"];
+    var cur = "";
+    for (var i = 0; i < segs.length - 1; i++) {
+      cur = cur + "/" + segs[i];
+      out.push(cur);
+    }
+    return out;
+  }
+
+  /* 一次请求拿回：祖先目录的子目录 + 当前目录完整列表 */
+  function listNav(dir, ancestors, force) {
+    var anc = (ancestors || []).slice();
+    return api(["/bin/sh", "-c", SCRIPT_NAV, "sh", dir, LIST_FMT].concat(anc)).then(function (out) {
+      var subs = {};
       var rows = [];
+      var denied = false;
+      var mode = "";
+      var cur = null;
       out.split("\n").forEach(function (line) {
         if (!line) return;
-        var p = line.split("\t");
-        var name = p[0];
-        if (!name || name === "." || name === "..") return;
-        rows.push({
-          name: name,
-          type: p[1] || "?",
-          size: parseInt(p[2], 10) || 0,
-          owner: p[3] || "",
-          group: p[4] || "",
-          mtime: parseFloat(p[5]) || 0,
-          perm: p[6] || "",
-          octal: p[7] || "",
-          link: p[8] || "",
-          path: joinPath(dir, name)
-        });
+        if (line.indexOf(SUB_MARK) === 0) {
+          mode = "sub";
+          cur = line.slice(SUB_MARK.length);
+          subs[cur] = subs[cur] || [];
+          return;
+        }
+        if (line.indexOf(LIST_MARK) === 0) { mode = "list"; return; }
+        if (line === DENY_MARK) { denied = true; return; }
+        if (mode === "sub") { if (cur) subs[cur].push(line); return; }
+        if (mode === "list") {
+          var row = parseRow(dir, line);
+          if (row) rows.push(row);
+        }
       });
-      classifyBinary(rows);
-      refineBinary(rows);
-      return rows;
+      if (denied) {
+        var err = new Error("没有读取该目录的权限");
+        err.denied = true;
+        err.subs = subs;
+        throw err;
+      }
+      subs[dir] = rows.filter(function (r) { return r.type === "d"; }).map(function (r) { return r.name; });
+      return { rows: finishRows(rows), subs: subs };
     });
+  }
+
+  /* 把子目录缓存写进去，顺手补齐目录树里对应的节点（有就补，没有就等建树时用） */
+  function primeSubdirs(path, dirs) {
+    subCache.set(path, dirs);
+    var node = tree.map.get(path);
+    if (node && !node.loaded && !node.pending) applySubdirs(node, dirs);
   }
 
   /* 是否文本可直接按扩展名判断（零延迟）；拿不准的再放到首屏之后确认 */
@@ -552,15 +623,22 @@
     });
   }
 
-  function listSubdirs(dir) {
+  function listSubdirs(dir, force) {
+    /* 命中缓存直接用，树的展开不再单发请求 */
+    if (!force && subCache.has(dir)) return Promise.resolve(filterSubdirs(subCache.get(dir)));
     return api(["/bin/sh", "-c", SCRIPT_SUBDIRS, "sh", dir]).then(function (out) {
-      return out.split("\n").filter(function (n) {
-        /* 未勾选“显示隐藏项”时，树里也不显示隐藏目录 */
-        if (!n) return false;
-        if (!state.showHidden && n.charAt(0) === ".") return false;
-        return true;
-      }).sort(cmpName);
+      var all = out.split("\n").filter(Boolean);
+      subCache.set(dir, all);
+      return filterSubdirs(all);
     });
+  }
+
+  /* 未勾选“显示隐藏项”时，树里也不显示隐藏目录 */
+  function filterSubdirs(list) {
+    return list.filter(function (n) {
+      if (!state.showHidden && n.charAt(0) === ".") return false;
+      return true;
+    }).sort(cmpName);
   }
 
   /* 复用同一个 Collator：大目录排序比逐次 localeCompare 快一个量级 */
@@ -750,28 +828,36 @@
     return node;
   }
 
+  function applySubdirs(node, dirs) {
+    node.loaded = true;
+    var list = filterSubdirs(dirs || []);
+    if (!list.length) {
+      node.tog.classList.add("leaf");
+      return;
+    }
+    node.tog.classList.add("has-kids");
+    var frag = document.createDocumentFragment();
+    list.forEach(function (d) {
+      var child = createTreeNode(joinPath(node.path, d), d, node.depth + 1);
+      node.children.set(d, child);
+      if (!tree.map.has(child.path)) tree.map.set(child.path, child);
+      frag.append(child.wrap);
+    });
+    node.kids.append(frag);
+  }
+
   function expandNode(node) {
+    /* 已有子目录缓存（导航时一并取回）就地展开，零请求 */
+    if (!node.loaded && !node.pending && subCache.has(node.path)) applySubdirs(node, subCache.get(node.path));
+
     /* 同一个节点可能被两条路径同时要求展开（例如首屏 buildTree 与 navigate 并行），
        pending 复用同一份请求，避免子目录被追加两次 */
     if (!node.loaded && !node.pending) {
       node.tog.classList.add("busy");
       node.pending = listSubdirs(node.path).catch(function () { return []; }).then(function (dirs) {
         node.tog.classList.remove("busy");
-        node.loaded = true;
         node.pending = null;
-        if (!dirs.length) {
-          node.tog.classList.add("leaf");
-          return;
-        }
-        node.tog.classList.add("has-kids");
-        var frag = document.createDocumentFragment();
-        dirs.forEach(function (d) {
-          var child = createTreeNode(joinPath(node.path, d), d, node.depth + 1);
-          node.children.set(d, child);
-          if (!tree.map.has(child.path)) tree.map.set(child.path, child);
-          frag.append(child.wrap);
-        });
-        node.kids.append(frag);
+        if (!node.loaded) applySubdirs(node, subCache.get(node.path) || dirs);
       });
     }
     return (node.pending || Promise.resolve()).then(function () {
@@ -1305,29 +1391,49 @@
     state.sel = [];
     state.anchor = null;
     state.denied = false;
-    $("#statusbar").textContent = "加载中…";
-    /* 列表和目录树是两块独立的界面，同时发出请求，省掉一个来回 */
-    var pLoad = load();
-    var pReveal = revealPath(state.cwd);
-    return Promise.all([pLoad, pReveal]);
+
+    /* 刚看过的目录先用缓存秒开（随后同一个请求拿到最新结果再校正），
+       来回切换目录不再每次都先白屏再等结果 */
+    var hit = dirCache.get(state.cwd);
+    if (hit && Date.now() - hit.at < DIR_PAINT_TTL) {
+      state.entries = hit.rows;
+      state.denied = !!hit.denied;
+      render();
+    } else {
+      $("#statusbar").textContent = "加载中…";
+    }
+
+    /* 列表和目录树共用同一次请求：祖先目录的子目录随列表一起回来，
+       因此树跟随不再额外发请求，整次导航只有一次进程往返 */
+    return load().then(function () {
+      return revealPath(state.cwd);
+    });
   }
 
   /* 加载序号：连点目录时只让最后一次请求的结果落地，避免旧响应覆盖新目录 */
   var loadToken = 0;
 
-  function load() {
+  function load(force) {
     var token = ++loadToken;
     var dir = state.cwd;
+    var need = ancestorPaths(dir).filter(function (d) { return force || !subCache.has(d); });
     state.loading = true;
-    return listDir(dir).then(function (rows) {
+    return listNav(dir, need, force).then(function (res) {
+      /* 缓存与树的补齐不看 token：数据本身对任何位置都有效 */
+      Object.keys(res.subs).forEach(function (p) { primeSubdirs(p, res.subs[p]); });
+      dirCache.set(dir, { rows: res.rows, at: Date.now(), denied: false });
       if (token !== loadToken) return;
-      state.entries = rows;
+      state.entries = res.rows;
       state.denied = false;
     }).catch(function (err) {
+      var denied = !!err.denied || /Permission denied|权限/i.test(errText(err));
+      if (err.subs) Object.keys(err.subs).forEach(function (p) { primeSubdirs(p, err.subs[p]); });
+      dirCache.set(dir, { rows: [], at: Date.now(), denied: denied });
       if (token !== loadToken) return;
       state.entries = [];
-      state.denied = !!err.denied || /Permission denied|权限/i.test(errText(err));
-      toast("读取目录失败：" + errText(err), "error");
+      state.denied = denied;
+      /* 权限不足是正常情况（用提示条展示），只有真正的失败才弹错误 */
+      if (!denied) toast("读取目录失败：" + errText(err), "error");
     }).then(function () {
       if (token !== loadToken) return;
       state.loading = false;
@@ -1340,13 +1446,16 @@
     });
   }
 
+  /* 增删改之后：缓存作废，强制重新取 */
   function refresh() {
-    return load().then(function () { return revealPath(state.cwd); });
+    bustCaches();
+    return load(true).then(function () { return revealPath(state.cwd); });
   }
 
   /* 列表与目录树一起刷新（工具栏按钮和 F5 共用） */
   function refreshAll() {
-    return Promise.all([load(), rebuildTreeKeepingExpanded()]).then(function () {
+    bustCaches();
+    return Promise.all([load(true), rebuildTreeKeepingExpanded()]).then(function () {
       return revealPath(state.cwd);
     });
   }
@@ -1960,6 +2069,50 @@
     else setTimeout(fn, 400);
   }
 
+  /* ---------------------------------------------------------------- */
+  /* 空闲预取：首屏画完后，悄悄把常用目录先拉一遍                       */
+  /* 之后点进去直接命中缓存，不再等一次进程往返                        */
+  /* ---------------------------------------------------------------- */
+  var prefetchQueue = [];
+  var prefetching = false;
+
+  function idleRun(fn, delay) {
+    var go = function () {
+      if (document.hidden) { setTimeout(go, 1200); return; }
+      fn();
+    };
+    if (window.requestIdleCallback) window.requestIdleCallback(go, { timeout: delay || 1500 });
+    else setTimeout(go, delay || 500);
+  }
+
+  function schedulePrefetch(dirs) {
+    dirs.forEach(function (d) {
+      if (d && prefetchQueue.indexOf(d) < 0) prefetchQueue.push(d);
+    });
+    idleRun(runPrefetch);
+  }
+
+  function runPrefetch() {
+    if (prefetching) return;
+    var dir = prefetchQueue.shift();
+    if (!dir) return;
+    var hit = dirCache.get(dir);
+    if (hit && Date.now() - hit.at < DIR_TTL) { idleRun(runPrefetch, 1200); return; }
+    prefetching = true;
+    listNav(dir, [], true).then(function (res) {
+      Object.keys(res.subs).forEach(function (p) { primeSubdirs(p, res.subs[p]); });
+      dirCache.set(dir, { rows: res.rows, at: Date.now(), denied: false });
+    }).catch(function () { }).then(function () {
+      prefetching = false;
+      idleRun(runPrefetch, 1200);
+    });
+  }
+
+  function prefetchCommon() {
+    var dirs = [homeDir, "/etc", "/var", "/tmp", "/home", "/var/log", "/usr", "/usr/bin", "/opt", "/srv"];
+    schedulePrefetch(dirs.filter(function (d, i) { return d && d !== state.cwd && dirs.indexOf(d) === i; }));
+  }
+
   function bindEvents() {
     /* 刷新：同时刷新浏览区与左侧目录树 */
     $("#btn-refresh").addEventListener("click", function () {
@@ -2188,10 +2341,11 @@
       state.cwd = homeDir;
       buildLocMenu(null);
 
-      /* 首屏：目录树与文件列表并行请求，谁先回来先画谁 */
-      var pTree = buildTree("/");
-      var pList = navigate(homeDir);
-      return Promise.all([pTree, pList]);
+      /* 首屏只发一次请求：主目录列表 + 各级祖先的子目录一起回来，
+         随后建树与渲染都走缓存，不再有“树和列表各发一次”的重复往返 */
+      return load().then(function () {
+        return buildTree("/");
+      });
     }).catch(function (err) {
       toast("初始化失败：" + errText(err), "error");
     });
@@ -2204,6 +2358,8 @@
         buildLocMenu(null);
       }).catch(function () { });
       cleanupStale();
+      /* 常用目录先悄悄取回来，之后点进去就是秒开 */
+      prefetchCommon();
     });
   }
 
