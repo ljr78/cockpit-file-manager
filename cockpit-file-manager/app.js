@@ -8,7 +8,7 @@
   "use strict";
 
   var SUPER = "try";
-  var APP_VERSION = "1.5.3";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
+  var APP_VERSION = "1.5.4";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
   var TEXT_LIMIT = 4 * 1024 * 1024;          // 文本编辑器上限
   var UPLOAD_LIMIT = 200 * 1024 * 1024;      // 单文件上传上限
   var DL_CHUNK = 4 * 1024 * 1024;            // 下载分块（4MB，必须是 1MB 的整数倍）
@@ -33,24 +33,61 @@
 
   var PRESET_ROOTS = ["/", "/home", "/etc", "/var", "/opt", "/srv", "/mnt", "/media", "/tmp", "/root"];
 
-  /* 缺省目录：登录用户的主目录。第一次从服务器读一次并记到本机，之后直接用缓存 */
+  /* 缺省目录：Cockpit 登录用户的主目录。
+     注意本插件的命令走的是 Cockpit 的特权通道（通常以 root 执行），
+     直接读 $HOME 只会拿到 /root，所以必须先问 cockpit.user() 拿登录账户的主目录；
+     缓存也按用户名分键，避免换账号后沿用别人的主目录 */
   var homeDir = "";
+  var homeUser = "";
   var HOME_KEY = "fm.home";
 
-  function cachedHome() {
+  function homeKey(user) { return HOME_KEY + (user ? "." + user : ""); }
+
+  function cachedHome(user) {
     try {
-      var v = localStorage.getItem(HOME_KEY) || "";
+      var v = localStorage.getItem(homeKey(user)) || "";
       return v.charAt(0) === "/" ? v : "";
     } catch (e) { return ""; }
   }
 
+  function cacheHome(user, home) {
+    try { localStorage.setItem(homeKey(user), home); } catch (e) { }
+  }
+
+  function cockpitUser() {
+    return new Promise(function (resolve) {
+      try {
+        if (window.cockpit && cockpit.user) {
+          cockpit.user().then(function (u) { resolve(u || {}); }, function () { resolve({}); });
+        } else {
+          resolve({});
+        }
+      } catch (e) { resolve({}); }
+    });
+  }
+
+  /* 依次尝试：cockpit.user().home → 该用户的缓存 → 服务器 $HOME / getent 兜底 */
   function detectHome() {
-    return api(["/bin/sh", "-c", 'printf %s "$HOME"']).then(function (out) {
+    var q = homeUser ? 'getent passwd ' + JSON.stringify(homeUser) + ' | cut -d: -f6'
+      : 'printf %s "$HOME"';
+    return api(["/bin/sh", "-c", q]).then(function (out) {
       var home = (out || "").trim();
       if (!home || home.charAt(0) !== "/") return "";
-      try { localStorage.setItem(HOME_KEY, home); } catch (e) { }
+      cacheHome(homeUser, home);
       return home;
     }).catch(function () { return ""; });
+  }
+
+  function resolveHome() {
+    return cockpitUser().then(function (user) {
+      homeUser = user.name || "";
+      var home = user.home || "";
+      if (home && home.charAt(0) === "/") {
+        cacheHome(homeUser, home);
+        return home;
+      }
+      return cachedHome(homeUser) || detectHome();
+    });
   }
 
   function presetRoots() {
@@ -2140,11 +2177,10 @@
     initDensity();
     bindEvents();
 
-    /* 起点是登录用户的主目录；缓存命中时同步启动，不再多一个来回
+    /* 起点是登录用户的主目录（按 cockpit.user() 解析，不靠 $HOME）；
      注意：目录树始终以 / 为根，主目录只是默认浏览位置，
      否则一旦浏览到主目录之外（比如 /etc），树就没法跟随了 */
-    var bootHome = cachedHome();
-    var pStart = bootHome ? Promise.resolve(bootHome) : detectHome();
+    var pStart = resolveHome();
 
     pStart.then(function (home) {
       homeDir = home || "/";
