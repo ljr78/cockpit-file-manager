@@ -1,0 +1,12 @@
+{
+  "version": 0,
+  "menu": {
+    "index": {
+      "label": "文件管理",
+      "order": 101
+    }
+  },
+  "requires": {
+    "cockpit": "230"
+  }
+}

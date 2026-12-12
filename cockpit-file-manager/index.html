@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>文件管理</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="../base1/cockpit.js"></script>
+</head>
+<body>
+
+<div id="app">
+  <aside id="sidebar">
+    <div class="sidebar-head">
+      <div class="head-row">
+        <div class="cwd-box-wrap">
+          <div id="cwd-box" class="cwd-box" role="combobox" aria-haspopup="listbox" aria-expanded="false" title="当前路径（右侧箭头选择常用位置）">
+            <span id="cwd-path" class="cwd-path"></span>
+            <button id="cwd-caret" class="cwd-caret" title="选择常用位置 / 挂载点" aria-label="选择常用位置"></button>
+          </div>
+          <div id="loc-menu" class="loc-menu hidden" role="listbox" aria-label="常用位置"></div>
+        </div>
+        <button id="btn-path-copy" class="icon-btn" title="复制当前路径" aria-label="复制当前路径"></button>
+      </div>
+    </div>
+    <div id="tree" class="tree"></div>
+    <div id="priv-badge" class="priv-badge">检测权限中…</div>
+  </aside>
+
+  <div id="splitter" class="splitter" title="拖动调整目录树宽度（双击复位）" role="separator" aria-orientation="vertical"></div>
+
+  <main id="main">
+    <div class="toolbar">
+      <div id="crumbs" class="crumbs"></div>
+      <div class="spacer"></div>
+      <div class="actions">
+        <input id="filter" class="filter" type="search" placeholder="在当前目录筛选…" autocomplete="off">
+        <button id="btn-refresh" class="icon-btn" title="刷新" aria-label="刷新"></button>
+        <button id="btn-newdir" class="icon-btn" title="新建文件夹" aria-label="新建文件夹"></button>
+        <button id="btn-newfile" class="icon-btn" title="新建文件" aria-label="新建文件"></button>
+        <button id="btn-upload" class="icon-btn accent" title="上传文件" aria-label="上传文件"></button>
+        <span class="act-sep"></span>
+        <div id="acts" class="actbar"></div>
+        <label class="chk" title="显示隐藏项"><input type="checkbox" id="chk-hidden"><span class="chk-label">显示隐藏项</span></label>
+        <input type="file" id="file-input" multiple hidden>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="ftable">
+        <thead>
+          <tr>
+            <th class="col-chk"><input type="checkbox" id="chk-all" title="全选 / 取消全选"></th>
+            <th class="col-name" data-sort="name">名称</th>
+            <th class="col-size" data-sort="size">大小</th>
+            <th class="col-time" data-sort="mtime">修改时间</th>
+            <th class="col-perm" data-sort="perm">权限</th>
+            <th class="col-owner" data-sort="owner">属主</th>
+            <th class="col-group" data-sort="group">属组</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+
+    <div id="statusbar" class="statusbar"></div>
+  </main>
+</div>
+
+<div id="editor" class="drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-titles">
+      <div id="editor-title" class="drawer-title">文件</div>
+      <div id="editor-path" class="drawer-path"></div>
+    </div>
+    <button id="editor-close" class="icon-btn" title="关闭">✕</button>
+  </div>
+  <div class="drawer-body">
+    <textarea id="editor-text" spellcheck="false" wrap="off"></textarea>
+    <div id="editor-note" class="editor-note hidden"></div>
+  </div>
+  <div class="drawer-foot">
+    <span class="hint" id="editor-hint">Ctrl+S 保存</span>
+    <div class="spacer"></div>
+    <button id="editor-download" class="btn">下载</button>
+    <button id="editor-save" class="btn btn-primary">保存</button>
+  </div>
+</div>
+
+<div id="progress" class="progress hidden">
+  <div class="progress-bar"><div id="progress-fill" class="progress-fill"></div></div>
+  <span id="progress-text" class="progress-text"></span>
+</div>
+
+<div id="modal-root" class="modal-root hidden"></div>
+<div id="toasts" class="toasts"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

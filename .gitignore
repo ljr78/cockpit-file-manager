@@ -1,0 +1,19 @@
+# 构建产物
+*.deb
+*.tar.gz
+
+# 部署脚本的真实凭据 / 本地配置
+.env
+.env.*
+deploy.local.py
+
+# 系统与编辑器
+Thumbs.db
+.DS_Store
+node_modules/
+__pycache__/
+*.pyc
+
+# 临时文件
+*.log
+dump.txt
