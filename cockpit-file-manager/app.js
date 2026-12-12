@@ -8,7 +8,7 @@
   "use strict";
 
   var SUPER = "try";
-  var APP_VERSION = "1.5.1";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
+  var APP_VERSION = "1.5.2";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
   var TEXT_LIMIT = 4 * 1024 * 1024;          // 文本编辑器上限
   var UPLOAD_LIMIT = 200 * 1024 * 1024;      // 单文件上传上限
   var DL_CHUNK = 4 * 1024 * 1024;            // 下载分块（4MB，必须是 1MB 的整数倍）
@@ -32,6 +32,35 @@
   };
 
   var PRESET_ROOTS = ["/", "/home", "/etc", "/var", "/opt", "/srv", "/mnt", "/media", "/tmp", "/root"];
+
+  /* 缺省目录：登录用户的主目录。第一次从服务器读一次并记到本机，之后直接用缓存 */
+  var homeDir = "";
+  var HOME_KEY = "fm.home";
+
+  function cachedHome() {
+    try {
+      var v = localStorage.getItem(HOME_KEY) || "";
+      return v.charAt(0) === "/" ? v : "";
+    } catch (e) { return ""; }
+  }
+
+  function detectHome() {
+    return api(["/bin/sh", "-c", 'printf %s "$HOME"']).then(function (out) {
+      var home = (out || "").trim();
+      if (!home || home.charAt(0) !== "/") return "";
+      try { localStorage.setItem(HOME_KEY, home); } catch (e) { }
+      return home;
+    }).catch(function () { return ""; });
+  }
+
+  function presetRoots() {
+    var list = PRESET_ROOTS.slice();
+    if (!homeDir) return list;
+    var i = list.indexOf(homeDir);
+    if (i >= 0) list.splice(i, 1);
+    list.unshift(homeDir);
+    return list;
+  }
 
   var state = {
     user: "",
@@ -987,9 +1016,12 @@
       var tre = h("tr");
       var tde = h("td", "empty");
       tde.colSpan = 7;
-      tde.textContent = state.denied
-        ? "没有读取该目录的权限"
-        : (state.entries.length ? "没有匹配当前筛选条件的项目" : "空目录");
+      if (state.denied) tde.textContent = "没有读取该目录的权限";
+      else if (!state.entries.length) tde.textContent = "空目录";
+      else if (state.filter) tde.textContent = "没有匹配当前筛选条件的项目";
+      else if (!state.showHidden && state.entries.some(function (e) { return e.name.charAt(0) === "."; })) {
+        tde.textContent = "该目录只有隐藏项，勾选「显示隐藏项」查看";
+      } else tde.textContent = "没有匹配当前筛选条件的项目";
       tre.append(tde);
       tbody.append(tre);
       syncSelectAll();
@@ -1807,9 +1839,12 @@
       return g;
     }
 
+    var presets = presetRoots();
     var seen = {};
-    PRESET_ROOTS.forEach(function (p) { seen[p] = true; });
-    menu.append(group("常用位置", PRESET_ROOTS.map(function (p) { return { value: p, label: p }; })));
+    presets.forEach(function (p) { seen[p] = true; });
+    menu.append(group("常用位置", presets.map(function (p) {
+      return { value: p, label: p === homeDir ? p + "  （用户目录）" : p };
+    })));
 
     var mountsItems = (state.mounts || []).filter(function (m) { return !seen[m.target]; })
       .map(function (m) { return { value: m.target, label: m.target + "  [" + m.fstype + "]" }; });
@@ -2110,14 +2145,21 @@
     initDensity();
     bindEvents();
 
-    state.root = "/";
-    state.cwd = "/";
-    buildLocMenu(null);
+    /* 起点是登录用户的主目录；缓存命中时同步启动，不再多一个来回 */
+    var bootHome = cachedHome();
+    var pStart = bootHome ? Promise.resolve(bootHome) : detectHome();
 
-    /* 首屏：目录树与文件列表并行请求，谁先回来先画谁 */
-    var pTree = buildTree("/");
-    var pList = navigate("/");
-    Promise.all([pTree, pList]).catch(function (err) {
+    pStart.then(function (home) {
+      homeDir = home || "/";
+      state.root = homeDir;
+      state.cwd = homeDir;
+      buildLocMenu(null);
+
+      /* 首屏：目录树与文件列表并行请求，谁先回来先画谁 */
+      var pTree = buildTree(homeDir);
+      var pList = navigate(homeDir);
+      return Promise.all([pTree, pList]);
+    }).catch(function (err) {
       toast("初始化失败：" + errText(err), "error");
     });
 

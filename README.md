@@ -8,6 +8,7 @@
 
 ## 特性
 
+- **默认从用户主目录开始**：打开页面直接进登录用户的 `$HOME`（地址栏下拉里标注为「用户目录」），目录树也以该目录为根，权限状态与常用位置一览无余。
 - **目录树 + 文件列表**：左侧目录树惰性加载，可拖动分隔条调整宽度（双击复位），宽度记在本机；右侧表格支持按名称 / 大小 / 修改时间 / 权限 / 属主 / 属组排序与关键字筛选。
 - **一个对话框改权限与属主**：`chmod`（rwx 勾选 + 三位八进制输入，只动 777 三组位，setuid/setgid/sticky 不开放修改但应用时原样保留）与 `chown`（属主 / 属组带补全，可填 UID/GID）合并在同一处，可递归应用到子项，留空表示该项不动。
 - **多选**：行首复选框、`Ctrl` 点选、`Shift` 连选、表头全选、`Ctrl+A`、`Esc` 清空；单选给全部操作，多选只给复制 / 剪切 / 粘贴 / 删除等批量操作。
@@ -21,7 +22,7 @@
 ### 方式一：deb 包（推荐）
 
 ```bash
-sudo apt install ./cockpit-file-manager_1.5.1_all.deb
+sudo apt install ./cockpit-file-manager_1.5.2_all.deb
 ```
 
 安装到 `/usr/share/cockpit/file-manager/`，不需要重启服务。卸载：`sudo apt remove cockpit-file-manager`。
