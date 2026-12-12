@@ -8,7 +8,7 @@
   "use strict";
 
   var SUPER = "try";
-  var APP_VERSION = "1.5.7";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
+  var APP_VERSION = "1.5.8";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
   var TEXT_LIMIT = 4 * 1024 * 1024;          // 文本编辑器上限
   var UPLOAD_LIMIT = 200 * 1024 * 1024;      // 单文件上传上限
   var DL_CHUNK = 4 * 1024 * 1024;            // 下载分块（4MB，必须是 1MB 的整数倍）
@@ -145,6 +145,14 @@
     if (cls) e.className = cls;
     if (text !== undefined && text !== null) e.textContent = String(text);
     return e;
+  }
+
+  /* 列表行改用字符串拼装 + 一次 innerHTML 落地，比逐格创建 DOM 节点快一个量级；
+     拼装前必须转义，避免文件名里的 < > & 破坏结构 */
+  function esc(s) {
+    var t = String(s === undefined || s === null ? "" : s);
+    if (t.indexOf("&") < 0 && t.indexOf("<") < 0 && t.indexOf(">") < 0 && t.indexOf('"') < 0) return t;
+    return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
   function joinPath(dir, name) {
@@ -1126,8 +1134,26 @@
     return list;
   }
 
-  /* 首屏先出 300 行，剩下的分帧补齐：几千项的目录不再卡住整帧 */
+  /* 整表一次落地：先拼字符串再 innerHTML，比逐格建 DOM 快一个量级；
+     行事件统一挂在 tbody 上做代理，几千行也只注册一次监听 */
   var rowsToken = 0;
+  var rowIndex = new Map();   // path -> entry（事件代理按 data-path 反查）
+
+  function rowHtml(e, picked) {
+    var on = picked.has(e.path);
+    var cls = "row" + (e.type === "d" ? " dir" : "") + (on ? " sel" : "");
+    return '<tr class="' + cls + '" data-path="' + esc(e.path) + '">' +
+      '<td class="col-chk"><input type="checkbox" class="rowchk"' + (on ? " checked" : "") +
+        ' aria-label="选择 ' + esc(e.name) + '"></td>' +
+      '<td class="col-name"><span class="ficon">' + iconFor(e) + '</span>' +
+        '<span class="fname">' + esc(e.name) + "</span>" +
+        (e.type === "l" && e.link ? '<span class="flink"> → ' + esc(e.link) + "</span>" : "") + "</td>" +
+      '<td class="col-size mono">' + (e.type === "d" ? "—" : esc(fmtSize(e.size))) + "</td>" +
+      '<td class="col-time">' + esc(fmtTime(e.mtime)) + "</td>" +
+      '<td class="col-perm mono">' + esc(e.perm) + "</td>" +
+      '<td class="col-owner">' + esc(e.owner) + "</td>" +
+      '<td class="col-group">' + esc(e.group) + "</td></tr>";
+  }
 
   function renderRows() {
     var token = ++rowsToken;
@@ -1135,6 +1161,7 @@
     tbody.textContent = "";
 
     var list = visibleEntries();
+    rowIndex = new Map();
     if (!list.length) {
       var tre = h("tr");
       var tde = h("td", "empty");
@@ -1151,55 +1178,28 @@
       return;
     }
 
-    var i = 0;
+    var picked = new Set(state.sel);
+    list.forEach(function (e) { rowIndex.set(e.path, e); });
+
+    /* 常规目录一次渲染完；上千项的超长目录才分块，避免一帧塞太多节点 */
+    if (list.length <= 2500) {
+      tbody.innerHTML = list.map(function (e) { return rowHtml(e, picked); }).join("");
+      syncSelectAll();
+      return;
+    }
+
+    var i = 0, CHUNK = 1200;
     function pump() {
       if (token !== rowsToken) return;
-      var frag = document.createDocumentFragment();
-      var end = Math.min(i + 300, list.length);
-      for (; i < end; i++) frag.append(renderRow(list[i]));
-      tbody.append(frag);
+      var end = Math.min(i + CHUNK, list.length);
+      var buf = [];
+      for (; i < end; i++) buf.push(rowHtml(list[i], picked));
+      tbody.insertAdjacentHTML("beforeend", buf.join(""));
       if (i < list.length) setTimeout(pump, 0);
       else syncSelectAll();
     }
     pump();
     syncSelectAll();
-  }
-
-  function renderRow(e) {
-    var tr = h("tr", "row" + (e.type === "d" ? " dir" : ""));
-    tr.dataset.path = e.path;
-    if (state.sel.indexOf(e.path) >= 0) tr.classList.add("sel");
-
-    var chk = document.createElement("input");
-    chk.type = "checkbox";
-    chk.className = "rowchk";
-    chk.checked = state.sel.indexOf(e.path) >= 0;
-    chk.setAttribute("aria-label", "选择 " + e.name);
-    chk.addEventListener("click", function (ev) {
-      ev.stopPropagation();
-      toggleSelect(e.path, ev.shiftKey);
-    });
-    var tdC = h("td", "col-chk");
-    tdC.append(chk);
-
-    var tdN = h("td", "col-name");
-    tdN.append(h("span", "ficon", iconFor(e)), h("span", "fname", e.name));
-    if (e.type === "l" && e.link) tdN.append(h("span", "flink", " → " + e.link));
-
-    var tdS = h("td", "col-size mono", e.type === "d" ? "—" : fmtSize(e.size));
-    var tdT = h("td", "col-time", fmtTime(e.mtime));
-    var tdP = h("td", "col-perm mono", e.perm);
-    var tdO = h("td", "col-owner", e.owner);
-    var tdG = h("td", "col-group", e.group);
-
-    tr.append(tdC, tdN, tdS, tdT, tdP, tdO, tdG);
-    tr.addEventListener("click", function (ev) {
-      if (ev.shiftKey) { selectRange(e.path); return; }
-      if (ev.ctrlKey || ev.metaKey) { toggleSelect(e.path); return; }
-      setSelection([e.path]);
-    });
-    tr.addEventListener("dblclick", function () { openEntry(e); });
-    return tr;
   }
 
   /* ---------------- 选中：单选 / ctrl 多选 / shift 连选 ---------------- */
@@ -2041,13 +2041,10 @@
 
   function detectPrivilege() {
     var badge = $("#priv-badge");
-    return api(["id", "-un"]).then(function (out) {
-      state.user = out.trim();
-    }).catch(function () { state.user = "?"; }).then(function () {
-      return api(["id", "-un"], { superuser: "require", err: "message" }).then(function (out) {
-        state.sudo = out.trim() === "root" || state.user === "root";
-      }).catch(function () { state.sudo = false; });
-    }).then(function () {
+    /* 只发一次：直接问特权通道是谁，root 就说明 sudo 可用，省掉一次 id -un */
+    return api(["id", "-un"], { superuser: "require", err: "message" }).then(function (out) {
+      state.sudo = out.trim() === "root";
+    }).catch(function () { state.sudo = false; }).then(function () {
       badge.textContent = state.sudo
         ? "管理员权限可用（sudo）"
         : "普通权限 · 系统目录可能只读";
@@ -2108,6 +2105,20 @@
     });
   }
 
+  /* 单个目录的预取（鼠标掠过时用）：同一个目录不发第二遍 */
+  var inflightPrefetch = new Set();
+
+  function prefetchDir(path) {
+    if (!path || path === state.cwd || dirCache.has(path) || inflightPrefetch.has(path)) return;
+    inflightPrefetch.add(path);
+    listNav(path, [], true).then(function (res) {
+      Object.keys(res.subs).forEach(function (p) { primeSubdirs(p, res.subs[p]); });
+      dirCache.set(path, { rows: res.rows, at: Date.now(), denied: false });
+    }).catch(function () { }).then(function () {
+      inflightPrefetch.delete(path);
+    });
+  }
+
   function prefetchCommon() {
     var dirs = [homeDir, "/etc", "/var", "/tmp", "/home", "/var/log", "/usr", "/usr/bin", "/opt", "/srv"];
     schedulePrefetch(dirs.filter(function (d, i) { return d && d !== state.cwd && dirs.indexOf(d) === i; }));
@@ -2145,6 +2156,45 @@
     $("#filter").addEventListener("input", function (ev) {
       state.filter = ev.target.value.trim();
       render();
+    });
+
+    /* 列表行事件代理：行是 innerHTML 批量生成的，监听只挂在 tbody 上 */
+    $("#rows").addEventListener("click", function (ev) {
+      var tr = ev.target && ev.target.closest ? ev.target.closest("tr.row") : null;
+      if (!tr || !tr.dataset.path) return;
+      var path = tr.dataset.path;
+      if (ev.target.classList && ev.target.classList.contains("rowchk")) {
+        toggleSelect(path, ev.shiftKey);
+        return;
+      }
+      if (ev.shiftKey) { selectRange(path); return; }
+      if (ev.ctrlKey || ev.metaKey) { toggleSelect(path); return; }
+      setSelection([path]);
+    });
+
+    $("#rows").addEventListener("dblclick", function (ev) {
+      var tr = ev.target && ev.target.closest ? ev.target.closest("tr.row") : null;
+      if (!tr || !tr.dataset.path) return;
+      var e = rowIndex.get(tr.dataset.path);
+      if (e) openEntry(e);
+    });
+
+    /* 鼠标掠过目录行就顺手把该目录取回来，点进去直接命中缓存 */
+    $("#rows").addEventListener("mouseover", function (ev) {
+      var tr = ev.target && ev.target.closest ? ev.target.closest("tr.row.dir") : null;
+      if (!tr || !tr.dataset.path) return;
+      var p = tr.dataset.path;
+      if (dirCache.has(p)) return;
+      idleRun(function () { prefetchDir(p); }, 600);
+    });
+
+    /* 树里掠过节点：顺手取回子目录，展开与跟随都不用再等请求 */
+    $("#tree").addEventListener("mouseover", function (ev) {
+      var row = ev.target && ev.target.closest ? ev.target.closest(".trow") : null;
+      if (!row || !row.title || row.title.charAt(0) !== "/") return;
+      var p = row.title;
+      if (subCache.has(p)) return;
+      idleRun(function () { listSubdirs(p).catch(function () {}); }, 700);
     });
 
     /* 路径框右侧箭头：展开常用位置下拉 */
