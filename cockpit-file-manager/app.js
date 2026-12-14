@@ -8,7 +8,7 @@
   "use strict";
 
   var SUPER = "try";
-  var APP_VERSION = "1.5.8";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
+  var APP_VERSION = "1.5.9";                 // 与 build-deb.js 的 VERSION 保持一致（打包时校验）
   var TEXT_LIMIT = 4 * 1024 * 1024;          // 文本编辑器上限
   var UPLOAD_LIMIT = 200 * 1024 * 1024;      // 单文件上传上限
   var DL_CHUNK = 4 * 1024 * 1024;            // 下载分块（4MB，必须是 1MB 的整数倍）
@@ -824,7 +824,9 @@
     var icon = h("span", "ticon", "📁");
     var label = h("span", "tlabel", name);
     row.append(tog, icon, label);
-    var kids = h("div", "tkids");
+    /* 子节点容器默认收起：预取 / 跟随定位会往很多节点里填子目录，
+       少了这个 hidden 就会“填进去即展开”，整棵树层层自动展开 */
+    var kids = h("div", "tkids hidden");
     wrap.append(row, kids);
 
     var node = {

@@ -23,7 +23,7 @@
 ### 方式一：deb 包（推荐）
 
 ```bash
-sudo apt install ./cockpit-file-manager_1.5.8_all.deb
+sudo apt install ./cockpit-file-manager_1.5.9_all.deb
 ```
 
 安装到 `/usr/share/cockpit/file-manager/`，不需要重启服务。卸载：`sudo apt remove cockpit-file-manager`。
